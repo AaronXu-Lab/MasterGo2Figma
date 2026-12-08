@@ -51,18 +51,18 @@ type ImportSession = {
   timings: { [phase: string]: number };
   timingCounts: { [phase: string]: number };
   clientTimings: any;
-  // record id → restored node, for component/instance re-linking (native .mg
-  // imports carry mainComponentId on instance records)
+  // Record id → restored node, for component/instance re-linking.
   restoredNodeById: { [id: string]: SceneNode };
   // Instance records whose component wasn't restored yet when they were
   // reached (use-before-definition INSIDE one page root — the root-level topo
   // sort can't reorder those). They restore as frame shells first and get
   // swapped for real instances after the page finishes.
   deferredInstanceRelinks: { id: string; node: SceneNode; layers?: { [id: string]: ImportLayerRecord } }[];
-  // Off-canvas shared-library component masters (record.libraryMaster). They
-  // are restored so instances can re-link, then removed once every page has
-  // finished relinking — MasterGo does not show them on its canvas either.
+  // Off-canvas masters used to restore instance links. ZIP dependency copies
+  // go on a separate page so their instances retain an editable master.
   libraryMasterNodes: SceneNode[];
+  retainedLibraryMasterNodes: SceneNode[];
+  libraryMasterPage?: PageNode;
   // Layers those masters account for, so the result count reports what is
   // actually left on the canvas.
   libraryMasterLayerCount: number;
@@ -301,6 +301,7 @@ async function startImportSession(message: any) {
     restoredNodeById: {},
     deferredInstanceRelinks: [],
     libraryMasterNodes: [],
+    retainedLibraryMasterNodes: [],
     libraryMasterLayerCount: 0,
     maskFillSuppressedNodeIds: {},
     maskFillExplicitNodeIds: {},
@@ -671,7 +672,7 @@ async function restoreImportPageData(importPage: ImportPageIndex, layers: { [id:
   const relinkStartedAt = Date.now();
   await retryDeferredInstanceRelinks(layers);
   addImportTiming(session, "restore.deferredRelinkMs", Date.now() - relinkStartedAt);
-  collectLibraryMasterNodes(session, layers);
+  collectLibraryMasterNodes(session, layers, importPage.keepLibraryMasters === true);
   for (const id in layers) {
     if (layers[id]?.maskRendersFill === true) {
       const maskNode = session.restoredNodeById[id];
@@ -764,12 +765,12 @@ async function completeImportSession(message: any) {
 
     // Re-assert instance-sublayer auto-layout overrides now that every page's
     // deferred layout has settled (see flushInstanceChildLayoutOverrides), give
-    // filled mask layers back their paint, then drop the off-canvas library
-    // masters now that every page has re-linked its instances (Figma keeps
-    // instances of a removed component working).
+    // filled mask layers back their paint, then finalize off-canvas masters
+    // now that every page has re-linked its instances.
     flushInstanceChildLayoutOverrides(true);
     paintFilledMaskTwins(session);
     removeLibraryMasterNodes(session);
+    moveRetainedLibraryMasters(session);
 
     const viewportStartedAt = Date.now();
     if (session.restoredPages.length > 0) {
@@ -898,6 +899,11 @@ async function rollbackImportSession(session: ImportSession | null): Promise<voi
     } catch (error) {
       console.warn("Unable to roll back imported page:", page.name, error);
     }
+  }
+  try {
+    if (session.libraryMasterPage && !session.libraryMasterPage.removed) session.libraryMasterPage.remove();
+  } catch (error) {
+    console.warn("Unable to roll back imported component masters:", error);
   }
   try {
     if (session.previousCurrentPage && !session.previousCurrentPage.removed) {
@@ -1081,7 +1087,7 @@ async function restoreImportedNode(
     throw new Error(`缺少图层记录：${nodeId}`);
   }
 
-  // Native .mg imports mark instance records with the component's record id.
+  // Linked packages mark instance records with the component's record id.
   // When that component was already restored in this session, recreate a REAL
   // InstanceNode (component.createInstance) instead of a frame shell; any
   // failure falls through to the ordinary restore path below.
@@ -1337,12 +1343,12 @@ function countRecordDescendants(record: ImportLayerRecord, layers: { [id: string
   return count;
 }
 
-// Off-canvas copies of shared-library component masters (.mg container field
-// `07 03 <libraryFileId+nodeId>`). MasterGo keeps them outside its own page
-// traversal, so they must not end up on the Figma canvas — but instances need
-// them alive while re-linking, so they are queued here and removed once the
-// whole session has finished (see removeLibraryMasterNodes).
-function collectLibraryMasterNodes(session: ImportSession, layers: { [id: string]: ImportLayerRecord }): void {
+// Finalize dependencies after the source pages finish relinking and layout.
+function collectLibraryMasterNodes(
+  session: ImportSession,
+  layers: { [id: string]: ImportLayerRecord },
+  keepMasters: boolean
+): void {
   for (const id in layers) {
     const record = layers[id];
     if (!record || !record.libraryMaster) continue;
@@ -1363,8 +1369,24 @@ function collectLibraryMasterNodes(session: ImportSession, layers: { [id: string
       }
     }
     if (!node || node.removed) continue;
-    session.libraryMasterNodes.push(node);
+    (keepMasters ? session.retainedLibraryMasterNodes : session.libraryMasterNodes).push(node);
     session.libraryMasterLayerCount += 1 + countRecordDescendants(record, layers);
+  }
+}
+
+function moveRetainedLibraryMasters(session: ImportSession): void {
+  const masters = session.retainedLibraryMasterNodes.filter(node => !node.removed);
+  if (masters.length === 0) return;
+  const page = figma.createPage();
+  session.libraryMasterPage = page;
+  page.name = "导入的组件母版";
+  const gap = 64;
+  let y = 0;
+  for (const master of masters) {
+    page.appendChild(master);
+    master.x = 0;
+    master.y = y;
+    y += master.height + gap;
   }
 }
 

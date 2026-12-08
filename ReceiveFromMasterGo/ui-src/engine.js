@@ -349,7 +349,8 @@ export async function parseFiles(files) {
       // manifest it stores a binary "document" + meta.json + images/.
       // Convert it into the same in-memory v2 package the rest of the
       // pipeline already understands, so nothing downstream has to change.
-      if (window.MasterGoMg.isMgPackage(file.name, zipEntries)) {
+      const nativeMg = window.MasterGoMg.isMgPackage(file.name, zipEntries);
+      if (nativeMg) {
         readStage = "解析 MG 图层";
         // slimInstanceDescendants: instance-descendant records are only
         // read for override matching in the plugin — full props (455MB of
@@ -407,7 +408,8 @@ export async function parseFiles(files) {
           id: `zip_${i}_${page.id}`,
           pageFile: `zip_${i}/${zipPackageRoot}${page.pageFile}`,
           zipIndex: i,
-          zipPackageRoot: zipPackageRoot
+          zipPackageRoot: zipPackageRoot,
+          nativeMg
         };
         mergedManifest.pages.push(mergedPage);
       }
@@ -727,6 +729,11 @@ function buildPageImportData(page) {
   }
 
   const reachableIds = collectReachableLayerIds(pageIndex.rootNodeIds, rawRecordsById, prefix);
+  // Native MG already checks the full tree, before its instance props are
+  // slimmed. Linked ZIP instances need the same protection before replay.
+  if (!page.nativeMg && reachableIds.some(id => rawRecordsById[id]?.mainComponentId)) {
+    window.MasterGoMg.markStructuralInstanceFallbacks(reachableIds.map(id => rawRecordsById[id]), true);
+  }
   const reachableCount = reachableIds.length;
   const reachableSet = {};
   for (const id of reachableIds) reachableSet[id] = true;

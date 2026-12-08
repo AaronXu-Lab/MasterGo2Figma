@@ -131,6 +131,7 @@ export type ExportPageIndex = {
     rootNodeIds: string[];
     layerChunks: string[];
     layerCount: number;
+    keepLibraryMasters?: boolean;
 };
 
 export type LayerChunkAccumulator = {
@@ -225,6 +226,7 @@ export type ExportProgressState = {
 export type PageExportTarget = {
     page: any; // PageNode
     nodes?: any[]; // SceneNode[]
+    selectedNodeIds?: string[];
 };
 
 export type NodeComplexitySnapshot = {
@@ -291,14 +293,12 @@ export type ImportLayerRecord = {
     name: string;
     childIds: string[];
     props: any;
-    // Record id of the component this record is an instance of (native .mg
-    // imports only). The importer re-links it via component.createInstance().
+    // Record id of the component this record is an instance of.
     mainComponentId?: string;
     // Structural edits cannot be replayed on a Figma instance; restore its full frame tree.
     instanceStructureFallback?: boolean;
-    // Off-canvas copy of a shared-library component master (native .mg only).
-    // Restored so instances can re-link, then removed in the cleanup phase —
-    // MasterGo never shows it on its own canvas either.
+    // Off-canvas component dependency, kept separately or discarded according
+    // to the page's keepLibraryMasters setting.
     libraryMaster?: boolean;
     // Whether MasterGo renders this mask layer's own fill (native .mg trailer
     // flag `1e 01`). false = shape-only mask: the importer must NOT re-paint
@@ -342,6 +342,7 @@ export type ImportPageIndex = {
     rootNodeIds: string[];
     layerChunks: string[];
     layerCount: number;
+    keepLibraryMasters?: boolean;
     // Page canvas color (native .mg imports only; the page record's `05` field).
     background?: { r: number; g: number; b: number; a: number };
 };

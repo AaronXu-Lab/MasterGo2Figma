@@ -2163,8 +2163,8 @@
       // e.g. "文字/Heading/H1"; there is no 04 field). Text runs reference
       // these records via their run-level `03 <styleId>` field. Node records
       // never match the third spelling: they carry a 04 name field between
-      // the code and the scalars, and the `03 <family>` body check rejects
-      // any impostor.
+      // the code and the scalars. For an entry without field 03, require
+      // a complete kind-3 computed font body with a PostScript face.
       const re = new RegExp("\\x01(" + ID + ")\\x00(?:\\x02\\x00\\x03\\x00\\x04\\x00|\\x02[^\\x00]+\\x00\\x03[^\\x00]+\\x00(?:\\x04[^\\x00]*\\x00)?)?\\x05[\\x01-\\x07]", "g");
       let m;
       while ((m = re.exec(str))) {
@@ -2187,22 +2187,18 @@
           if (!isFinite(r.value)) continue;
           p = r.next;
         }
-        if (bytes[p] !== 0x03) continue; // not a font entry
-        let q = p + 1;
-        while (q < bytes.length && bytes[q] !== 0x00) q++;
-        const family = decodeUtf8(bytes.subarray(p + 1, q));
-        // Read names as UTF-8 (09008 also stores 苹方-简). Keep control bytes
-        // out of the bounded name grammar. Dots are legal ("Alibaba PuHuiTi 3.0",
-        // "ReeJi-BigRuixain-BlackGBV1.0") — rejecting them dropped 22 of the
-        // 临时测试 fixture's 27 text-style entries, and with them every
-        // fontSize/lineHeight/letterSpacing on those texts.
-        // Legacy PostScript-family spellings can contain underscores
-        // (HarmonyOS_Sans_SC). Preserve the name and all following metrics;
-        // fontLoader resolves separator aliases against installed fonts.
-        if (family && !mgIsFontName(family)) continue;
-        entry.psName = family; // legacy field name: full-export entries put the PostScript name here
-        entry.family = family;
-        p = q + 1;
+        const omitsFamily = bytes[p] !== 0x03;
+        if (omitsFamily) {
+          const kind = bytes[m.index + m[0].length - 1];
+          if (kind !== 0x03 || bytes[p] !== 0x04) continue;
+        } else {
+          const family = mgReadCString(bytes, p + 1, Math.min(bytes.length, p + 386));
+          // Validate decoded UTF-8 names while allowing dots and underscores.
+          if (!family || (family.text && !mgIsFontName(family.text))) continue;
+          entry.psName = family.text; // legacy records write the PostScript family in field 03
+          entry.family = family.text;
+          p = family.end + 1;
+        }
         if (bytes[p] === 0x04) { const r = mgReadZeroFloat(bytes, p + 1); entry.fontSize = r.value; p = r.next; }
         if (bytes[p] === 0x05) { const r = mgReadZeroFloat(bytes, p + 1); entry.lineHeight = r.value; p = r.next; }
         // Remaining fields: one-byte enums/flags plus the psName/styleName
@@ -2269,7 +2265,7 @@
           }
           break;
         }
-        // A local override may omit the display family and keep only 0c.
+        if (omitsFamily && (!entry.hasFontFileHashField || bytes[p] !== 0x00)) continue;
         if (!entry.family && !entry.psName) continue;
         if (styles[m[1]] === undefined) styles[m[1]] = entry;
       }
@@ -2325,10 +2321,12 @@
             return mgNormalizeFontName({ family: entry.family || entry.psName, style: entry.styleName });
           }
           // fall through to the psName branch below
-        } else {
+        } else if (entry.styleName !== entry.family || !entry.psName || entry.psName.lastIndexOf("-") <= 0) {
           const spaced = entry.styleName.replace(/([a-z])([A-Z])/g, "$1 $2");
           return mgNormalizeFontName({ family: entry.family || entry.psName, style: spaced });
         }
+        // A plain field 12 may repeat field 03's family ("PingFang SC").
+        // Use the concrete PostScript face in that case.
       }
       // Field 03 holds the DISPLAY family ("PingFang SC"), field 0c the
       // PostScript name ("PingFangSC-Medium"). Only the STYLE comes from the
@@ -3399,20 +3397,20 @@
         }
         if (meta.primaryAlign) props.layout.primaryAxisAlignItems = meta.primaryAlign;
         if (meta.counterAlign) props.layout.counterAxisAlignItems = meta.counterAlign;
-        // Sizing modes live in trailer fields 21/22: 0=FIXED, 1/omitted=AUTO. Instances inherit their component's trailer.
+        // Sizing modes live in trailer fields 21/22: 0=FIXED, 1/omitted=AUTO.
         // SECTIONs have no auto-layout; the exporter always emits FIXED/FIXED
         // for them regardless of trailer fields.
         if (types.type === "SECTION") {
           props.layout.primaryAxisSizingMode = "FIXED";
           props.layout.counterAxisSizingMode = "FIXED";
         } else if (types.sourceType === "INSTANCE") {
-          // Instances inherit sizing from their component; when the component
-          // record is absent from the file (0712-2 nested instances), the
-          // instance's OWN trailer carries the same 21/22 semantics.
-          const instTrailer = n.inheritedTrailer ? inheritedTrailer : (n.trailer ? trailer : null);
-          if (instTrailer) {
-            props.layout.primaryAxisSizingMode = instTrailer.has21 ? "FIXED" : "AUTO";
-            props.layout.counterAxisSizingMode = instTrailer.has22 ? "FIXED" : "AUTO";
+          // Inherit each axis separately. The instance can explicitly fix
+          // its width while continuing to hug on the other axis.
+          if (n.trailer || n.inheritedTrailer) {
+            const primaryTrailer = trailer.explicit21 || !n.inheritedTrailer ? trailer : inheritedTrailer;
+            const counterTrailer = trailer.explicit22 || !n.inheritedTrailer ? trailer : inheritedTrailer;
+            props.layout.primaryAxisSizingMode = primaryTrailer.has21 ? "FIXED" : "AUTO";
+            props.layout.counterAxisSizingMode = counterTrailer.has22 ? "FIXED" : "AUTO";
           }
         } else if (n.trailer) {
           // An instance-child stub whose trailer mentions NEITHER 21 nor 22
@@ -4851,7 +4849,7 @@
     // MasterGo permits structural edits inside instances. Figma's instance
     // overrides cannot insert/delete children: keep such subtrees editable as
     // frames, and keep their full props before the UI memory optimization.
-    function mgMarkStructuralInstanceFallbacks(records) {
+    function mgMarkStructuralInstanceFallbacks(records, preserveImageOverrides = false) {
       const byId = {};
       const signatures = {};
       const active = {};
@@ -4877,7 +4875,13 @@
         // component therefore requires an editable containing frame even
         // when both components have identical child shapes.
         const maskComponent = record.props.blend && record.props.blend.isMask && record.mainComponentId || "";
-        const key = type + ":" + children.join(",") + ":mask=" + maskComponent;
+        // The instance override path cannot replay image paints on children.
+        // Linked ZIPs previously kept those paints through frame restoration.
+        const geometry = preserveImageOverrides && record.props.geometry;
+        const imagePaints = geometry && [geometry.fills, geometry.strokes].map(paints =>
+          Array.isArray(paints) && paints.some(paint => paint?.type === "IMAGE") ? paints : null);
+        const key = type + ":" + children.join(",") + ":mask=" + maskComponent +
+          (imagePaints && imagePaints.some(Boolean) ? ":images=" + JSON.stringify(imagePaints) : "");
         if (!interned.has(key)) interned.set(key, interned.size);
         return signatures[id] = interned.get(key);
       }
@@ -5540,6 +5544,7 @@
   global.MasterGoMg = {
     isMgPackage: isMgPackage,
     convertMgPackageToV2Entries: convertMgPackageToV2Entries,
+    markStructuralInstanceFallbacks: mgMarkStructuralInstanceFallbacks,
     __test: {
       inheritFromTemplate: mgInheritFromTemplate,
       expandTemplateInstances: mgExpandTemplateInstances,

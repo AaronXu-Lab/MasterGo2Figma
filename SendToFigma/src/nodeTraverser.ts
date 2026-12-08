@@ -2,12 +2,14 @@ import { state } from "./state";
 import { safeRead, isOutOfMemoryError, describeError } from "../../shared/utils";
 import { getNodeProbe } from "./serializers/universal";
 import { collectSingleNodeExport } from "./nodeSerializer";
+import type { ComponentDependency, PageComponentDependencies } from "./componentDependencies";
 
 export interface StackItem {
     nodeId: string;
     parentId: string | null;
     index: number;
     relation: "root" | "child";
+    dependencyNode?: SceneNode;
 }
 
 const INTERNAL_PROPS_PREFIX = "[PROPS]";
@@ -70,7 +72,9 @@ export async function collectSubtreeIterative(
     pageIndexRecord: any, // ExportPageIndex
     chunk: any, // LayerChunkAccumulator
     transfer: any, // ExportTransferState
-    relation: "root" | "child"
+    relation: "root" | "child",
+    dependencies: PageComponentDependencies,
+    copy?: ComponentDependency
 ) {
     const rootNodeId = safeRead(() => rootNode.id, "");
     if (!rootNodeId) return;
@@ -79,7 +83,8 @@ export async function collectSubtreeIterative(
         nodeId: rootNodeId,
         parentId,
         index: rootIndex,
-        relation
+        relation,
+        dependencyNode: copy ? rootNode : undefined
     }];
 
     while (stack.length > 0) {
@@ -87,7 +92,9 @@ export async function collectSubtreeIterative(
         const { nodeId, parentId: currentParentId, index: currentIndex, relation: currentRelation } = item;
 
         try {
-            const node = mg.getNodeById(nodeId) as SceneNode | null;
+            // A library component's children can have valid handles outside
+            // the document's getNodeById scope.
+            const node = item.dependencyNode || mg.getNodeById(nodeId);
             if (!node) {
                 state.logDiagnostic("warn", `[MasterGo2Figma] DFS node not found by ID: ${nodeId}`, {
                     nodeId,
@@ -105,10 +112,12 @@ export async function collectSubtreeIterative(
                 pageIndexRecord,
                 chunk,
                 transfer,
-                currentRelation
+                currentRelation,
+                dependencies,
+                copy
             );
 
-            if (result && result.shouldExportChildren && result.childIds && result.childIds.length > 0) {
+            if (result) {
                 // Push children in reverse order to keep correct DFS sequence
                 for (let i = result.childIds.length - 1; i >= 0; i--) {
                     const childId = result.childIds[i];
@@ -117,13 +126,14 @@ export async function collectSubtreeIterative(
                             nodeId: childId,
                             parentId: result.nodeId,
                             index: i,
-                            relation: "child"
+                            relation: "child",
+                            dependencyNode: result.dependencyChildren?.[i]
                         });
                     }
                 }
             }
         } catch (error) {
-            if (isOutOfMemoryError(error)) throw error;
+            if (copy || isOutOfMemoryError(error)) throw error;
 
             state.logDiagnostic("error", `[MasterGo2Figma] Iterative DFS node traversal failed: ${nodeId}`, {
                 error: describeError(error),

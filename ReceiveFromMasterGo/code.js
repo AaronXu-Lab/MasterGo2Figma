@@ -3258,6 +3258,7 @@ ${style}`;
         restoredNodeById: {},
         deferredInstanceRelinks: [],
         libraryMasterNodes: [],
+        retainedLibraryMasterNodes: [],
         libraryMasterLayerCount: 0,
         maskFillSuppressedNodeIds: {},
         maskFillExplicitNodeIds: {},
@@ -3606,7 +3607,7 @@ ${style}`;
       const relinkStartedAt = Date.now();
       yield retryDeferredInstanceRelinks(layers);
       addImportTiming(session, "restore.deferredRelinkMs", Date.now() - relinkStartedAt);
-      collectLibraryMasterNodes(session, layers);
+      collectLibraryMasterNodes(session, layers, importPage.keepLibraryMasters === true);
       for (const id in layers) {
         if (((_a = layers[id]) == null ? void 0 : _a.maskRendersFill) === true) {
           const maskNode = session.restoredNodeById[id];
@@ -3684,6 +3685,7 @@ ${style}`;
         flushInstanceChildLayoutOverrides(true);
         paintFilledMaskTwins(session);
         removeLibraryMasterNodes(session);
+        moveRetainedLibraryMasters(session);
         const viewportStartedAt = Date.now();
         if (session.restoredPages.length > 0) {
           yield figma.setCurrentPageAsync(session.restoredPages[0]);
@@ -3802,6 +3804,11 @@ ${style}`;
         } catch (error) {
           console.warn("Unable to roll back imported page:", page.name, error);
         }
+      }
+      try {
+        if (session.libraryMasterPage && !session.libraryMasterPage.removed) session.libraryMasterPage.remove();
+      } catch (error) {
+        console.warn("Unable to roll back imported component masters:", error);
       }
       try {
         if (session.previousCurrentPage && !session.previousCurrentPage.removed) {
@@ -4168,7 +4175,7 @@ ${style}`;
     }
     return count;
   }
-  function collectLibraryMasterNodes(session, layers) {
+  function collectLibraryMasterNodes(session, layers, keepMasters) {
     for (const id in layers) {
       const record = layers[id];
       if (!record || !record.libraryMaster) continue;
@@ -4186,8 +4193,23 @@ ${style}`;
         }
       }
       if (!node || node.removed) continue;
-      session.libraryMasterNodes.push(node);
+      (keepMasters ? session.retainedLibraryMasterNodes : session.libraryMasterNodes).push(node);
       session.libraryMasterLayerCount += 1 + countRecordDescendants(record, layers);
+    }
+  }
+  function moveRetainedLibraryMasters(session) {
+    const masters = session.retainedLibraryMasterNodes.filter((node) => !node.removed);
+    if (masters.length === 0) return;
+    const page = figma.createPage();
+    session.libraryMasterPage = page;
+    page.name = "\u5BFC\u5165\u7684\u7EC4\u4EF6\u6BCD\u7248";
+    const gap = 64;
+    let y = 0;
+    for (const master of masters) {
+      page.appendChild(master);
+      master.x = 0;
+      master.y = y;
+      y += master.height + gap;
     }
   }
   function removeLibraryMasterNodes(session) {

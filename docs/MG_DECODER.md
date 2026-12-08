@@ -10,6 +10,12 @@ they are unreliable (non-restored id prefixes, stale gradient transforms, vector
 fill regions). The native decoder in `ReceiveFromMasterGo/src/ui/mgPackage.js` reads the binary
 directly; embedded JSON is only an overlay for props not yet natively decoded.
 
+## 2026-12-08 · Explicit instance sizing and repeated font family
+
+- On an instance, trailer fields `21` (primary) and `22` (counter) override the component independently. An omitted field inherits that axis from the component. In this sample, 30 version-title instances carry `21 00` and omit `22`. All 30 are fixed on the primary axis and automatic on the counter axis in the exported ZIP. The component itself is automatic on both axes.
+- Plain string field `12` can repeat the display family from field `03`. When it does and `0c` has a PostScript face, use the PostScript face to resolve the weight. The two 28 px PingFang SC entries with different display styles share the PostScript face `PingFangSC-Regular` and the same font-file hash. Retain each entry's own numeric text metrics.
+- A kind-3 computed font entry can omit field `03` altogether and start at `04` (font size). Accept this spelling when the forward walk reaches its terminator and finds a valid `0c` face and `0f` font-file hash field. This restores the 20 px and 22 px PingFang labels in the sample, including their explicit 20 px and 32 px line heights.
+
 ## ZIP container: per-entry ZIP64 sizes (2026-10-27)
 
 MasterGo can use ZIP64 for individual image entries even when the complete `.mg`

@@ -401,6 +401,20 @@ test("font overrides with empty family recover the PostScript name", () => {
   assert.equal(fonts['1:2'].fontSize,36);
 });
 
+test("computed font entries can omit the family field entirely", () => {
+  const head = Buffer.from("\x019:2\0\x05\x03");
+  const metrics = Buffer.from([4, 0x83, 0, 0, 0x60, 5, 0x84, 0, 0, 0, 6, 1, 0x0b, 1]);
+  const face = Buffer.from("\x0cPingFangSC-Regular\0");
+  const hash = Buffer.from("\x0f0123456789ABCDEF0123456789ABCDEF\0\0");
+  const bytes = Buffer.concat([head, metrics, face, hash]);
+  const entry = __test.scanFontStyles(bytes, bytes.toString("latin1"))["9:2"];
+  assert.equal(entry.fontSize, 22);
+  assert.deepEqual(__test.lineHeightFromStyleEntry(entry, 1, true), { unit: "PIXELS", value: 32 });
+  assert.deepEqual(__test.fontNameFromStyleEntry(entry), { family: "PingFangSC", style: "Regular" });
+  const incomplete = Buffer.concat([head, metrics, face, Buffer.from([0])]);
+  assert.equal(__test.scanFontStyles(incomplete, incomplete.toString("latin1"))["9:2"], undefined);
+});
+
 test("underscore font names retain size, tracking and trailing style fields", () => {
   // Minimal native font entry: the glyph run may omit its own font list,
   // so dropping this entry sends the label to the box-height size fallback.
@@ -449,6 +463,31 @@ test("explicit font styles preserve hyphenated faces and family-only PostScript 
   assert.deepEqual(__test.fontNameFromStyleEntry({family:'HelloFont ID XuanZhenSong',psName:'HelloFont-ID-XuanZhenSong',styleName:'Regular',styleNameVerbatim:true}),{family:'HelloFont ID XuanZhenSong',style:'Regular'});
   // A localized display alias must still defer to a genuine PS style.
   assert.deepEqual(__test.fontNameFromStyleEntry({family:'PingFang SC',psName:'PingFangSC-Medium',styleName:'中黑体',styleNameVerbatim:true}),{family:'PingFang SC',style:'Medium'});
+});
+
+test("a plain font style repeating the family uses the PostScript face", () => {
+  const bytes = Buffer.from("\x019:1\0\x05\x03\x03PingFang SC\0\x0cPingFangSC-Regular\0\x12PingFang SC\0\0");
+  const entry = __test.scanFontStyles(bytes, bytes.toString("latin1"))["9:1"];
+  assert.equal(entry.styleName, "PingFang SC");
+  assert.deepEqual(__test.fontNameFromStyleEntry(entry), { family: "PingFang SC", style: "Regular" });
+});
+
+test("instances override an explicit sizing axis and inherit the omitted axis", () => {
+  const instance = {
+    id: "9:2", type: "FRAME", name: "Header", w: 2910, h: 180,
+    containerMeta: { subtype: "INSTANCE", layoutMode: "HORIZONTAL" },
+    inheritedTrailer: { has21: false, has22: true },
+  };
+  for (const [data, expected] of [
+    [[0x21, 0], ["FIXED", "FIXED"]],
+    [[0x21, 0, 0x22, 1], ["FIXED", "AUTO"]],
+    [[], ["AUTO", "FIXED"]],
+  ]) {
+    const bytes = Buffer.from([0x1d, 1, ...data, 0]);
+    const trailer = __test.parseTrailer(bytes, bytes.toString("latin1"), 0, bytes.length, 0);
+    const { layout } = __test.nativeProps({ ...instance, trailer }, {}, {}, {}, {}, {}, {});
+    assert.deepEqual([layout.primaryAxisSizingMode, layout.counterAxisSizingMode], expected);
+  }
 });
 
 

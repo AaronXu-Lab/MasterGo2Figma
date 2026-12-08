@@ -13,6 +13,7 @@ import {
 } from "./nodeTraverser";
 import { loadAndStreamImageAsset, padNumber } from "./imageExporter";
 import { getNodeProbe } from "./serializers/universal";
+import { PageComponentDependencies } from "./componentDependencies";
 import {
     EXPORT_TRANSFER_CHUNK_SIZE,
     EXPORT_TEXT_CHUNK_CHAR_LIMIT,
@@ -413,7 +414,7 @@ export function getExportTargets(options: ExportOptions): PageExportTarget[] {
 
     if (options.scope === "selected") {
         const nodes = getTopLevelSelectedNodes(mg.document.currentPage.selection as SceneNode[]);
-        return [{ page: mg.document.currentPage, nodes }];
+        return [{ page: mg.document.currentPage, selectedNodeIds: nodes.map(node => node.id) }];
     }
 
     return [{ page: mg.document.currentPage }];
@@ -435,7 +436,9 @@ export function hasSelectedAncestor(node: SceneNode, selectedSet: Set<string>) {
 
 export function ensureTargetNodes(target: PageExportTarget): SceneNode[] {
     if (!target.nodes) {
-        target.nodes = getSafeExportableChildren(target.page);
+        target.nodes = target.selectedNodeIds
+            ? target.selectedNodeIds.map(id => mg.getNodeById(id)).filter((node): node is SceneNode => node !== null)
+            : getSafeExportableChildren(target.page);
     }
     return target.nodes;
 }
@@ -638,6 +641,22 @@ export function createImageAssetContext() {
     };
 }
 
+async function findSegmentEnd(nodes: readonly SceneNode[], start: number, target: number): Promise<number> {
+    if (target === Infinity) return nodes.length;
+    let count = 0;
+    let end = start;
+    while (end < nodes.length && count < target) {
+        const stack = [nodes[end++]];
+        while (stack.length > 0 && count < target) {
+            const children = getSafeExportableChildren(stack.pop()!);
+            count++;
+            for (const child of children) stack.push(child);
+            if (count % EXPORT_SCAN_YIELD_EVERY_NODES === 0) await yieldToEventLoop();
+        }
+    }
+    return end;
+}
+
 export async function streamPageRootSegmentToTransfer(
     pageTarget: PageExportTarget,
     pageIndex: number,
@@ -671,13 +690,28 @@ export async function streamPageRootSegmentToTransfer(
     };
 
     const nodes = ensureTargetNodes(pageTarget);
+    // Resolve the segment's canvas roots before writing references: a master
+    // in a different ZIP needs a local dependency copy.
+    const endRootIndex = await findSegmentEnd(nodes, startRootIndex, targetLayerCount);
+    const dependencies = new PageComponentDependencies(pageId, nodes.slice(startRootIndex, endRootIndex));
     let rootIndex = startRootIndex;
-    while (rootIndex < nodes.length) {
+    while (rootIndex < endRootIndex) {
         const node = nodes[rootIndex];
         pageIndexRecord.rootNodeIds.push(safeRead(() => node.id, `root-${pageIndex + 1}-${rootIndex + 1}`));
-        await collectSubtreeIterative(node, pageTarget.page, pageFolder, null, rootIndex, pageIndexRecord, chunk, transfer, "root");
+        await collectSubtreeIterative(node, pageTarget.page, pageFolder, null, rootIndex, pageIndexRecord, chunk, transfer, "root", dependencies);
         rootIndex++;
-        if (pageIndexRecord.layerCount >= targetLayerCount) break;
+    }
+
+    // Traversing a dependency can discover further masters. The Map iterator
+    // visits those additions as well, with a single entry per referenced id.
+    for (const [sourceId, dependency] of dependencies.pending) {
+        const id = dependency.recordPrefix + sourceId;
+        const index = startRootIndex + pageIndexRecord.rootNodeIds.length;
+        await collectSubtreeIterative(dependency.component, pageTarget.page, pageFolder, null, index,
+            pageIndexRecord, chunk, transfer, "root", dependencies, dependency);
+        if (!chunk.writtenNodeIds[id]) throw new Error(`无法导出组件母版：${sourceId}`);
+        pageIndexRecord.rootNodeIds.push(id);
+        pageIndexRecord.keepLibraryMasters = true;
     }
 
     await flushLayerChunk(pageIndexRecord, chunk, transfer);
@@ -712,49 +746,7 @@ export async function streamPageExportToTransfer(
     transfer: ExportTransferState,
     pageNameOverride?: string
 ) {
-    const pageFolder = createPageFolderName(pageTarget.page, pageIndex);
-    const pageId = safeRead(() => pageTarget.page.id, `page-${pageIndex + 1}`);
-    const pageName = pageNameOverride || safeRead(() => pageTarget.page.name, "Untitled");
-    const nodes = ensureTargetNodes(pageTarget);
-    const pageIndexRecord: ExportPageIndex = {
-        schema: "mastergo2figma.page.v2",
-        version: 2,
-        id: pageId,
-        name: pageName,
-        folder: pageFolder,
-        rootNodeIds: [],
-        layerChunks: [],
-        layerCount: 0
-    };
-    const chunk: LayerChunkAccumulator = {
-        pageId,
-        pageFolder,
-        chunkIndex: 1,
-        recordJsons: [],
-        bytes: 0,
-        writtenNodeIds: {}
-    };
-
-    for (let index = 0; index < nodes.length; index++) {
-        const node = nodes[index];
-        pageIndexRecord.rootNodeIds.push(safeRead(() => node.id, `root-${pageIndex + 1}-${index + 1}`));
-        await collectSubtreeIterative(node, pageTarget.page, pageFolder, null, index, pageIndexRecord, chunk, transfer, "root");
-    }
-    await flushLayerChunk(pageIndexRecord, chunk, transfer);
-
-    const pageFile = `pages/${pageFolder}/page.json`;
-    await streamExportFileToUI(transfer, {
-        path: pageFile,
-        content: JSON.stringify(pageIndexRecord)
-    });
-    manifest.pages.push({
-        id: pageIndexRecord.id,
-        name: pageIndexRecord.name,
-        folder: pageFolder,
-        pageFile,
-        layerCount: pageIndexRecord.layerCount
-    });
-    manifest.stats.layerCount += pageIndexRecord.layerCount;
+    await streamPageRootSegmentToTransfer(pageTarget, pageIndex, pageCount, 0, Infinity, manifest, transfer, pageNameOverride);
 }
 
 export async function streamImageAssetsToTransfer(

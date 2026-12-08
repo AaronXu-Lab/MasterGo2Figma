@@ -2348,3 +2348,24 @@ is FRAME with 2 direct children and 9 editable TEXT nodes; pink hue is restored.
 The accepted missing-font differences remain (514 reported; card auto-layout
 height 118 vs source 130), so this is not a full pixel-equality claim. Original
 MG, old ZIP and image baselines remain. Awaiting user's new-card confirmation.
+
+## 2026-12-08 · Instance sizing and repeated PingFang family
+
+In the single-page component sample, the native image and ZIP both show a full-width
+header on the Tab Bar board. The previous MG import rendered the component's 779 px
+hugging width instead of the instance's stored 2,910 px width. In the raw records each
+of 30 corresponding instances has trailer `21 00` and omits `22`. The master is
+automatic on both axes. Decode the local sizing field first for each axis and inherit
+only the omitted field.
+
+The plain-font style entry for 28 px labels repeats `PingFang SC` in fields `03` and
+`12`, with `PingFangSC-Regular` in field `0c`. Another entry with the same file hash
+identifies the style as Regular. Taking the repeated display family as a weight
+produced the non-existent face `Ping Fang SC`. The decoder now uses the concrete
+PostScript face for this spelling, preserving the entry's numeric metrics.
+
+Two other labels referenced kind-3 computed entries that started with `04`
+and skipped `03` altogether. Both carry the same concrete PingFang Regular
+PostScript face and font-file hash as fully spelled entries. Accept the
+family-less body only after reading a valid face and hash through the
+terminator. The native 20/22 px sizes and 20/32 px line heights are recovered.

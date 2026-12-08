@@ -1271,3 +1271,42 @@ is FRAME with 2 direct children and 9 editable TEXT nodes; pink hue is restored.
 The accepted missing-font differences remain (514 reported; card auto-layout
 height 118 vs source 130), so this is not a full pixel-equality claim. Original
 MG, old ZIP and image baselines remain. Awaiting user's new-card confirmation.
+
+## 2026-12-08 · 组件错误页
+
+本轮使用同一个单页 MasterGo 快照保存原生 MG 和 SendToFigma 全页 ZIP。实际 Figma
+导入两侧各保留 32 个顶层图层。MasterGo PNG 对照页覆盖全部 32 个根层。其中 26 个大画板
+按原像素拆成分片，Figma 中所有 63 张图片的像素尺寸与图层尺寸一致。一个独立标题保留
+原生 PNG 与 SVG 栅格边界相差 1 px 的取证例外。
+
+- MG 的 30 个版本标题实例读取自身的固定主轴覆盖，保留实例语义。「底部 Tab Bar」
+  的标题由 779 px 恢复到源 2910 px，实际位置为 `(0, 0)`，高度为 180 px。
+- 修复重复 family 的 PingFang Regular 条目和两个省略 family 字段的计算条目。桌面
+  插件的 MG 字体警告由 239 减至 57。真实 Figma 树上「分享」为 20 px / 20 px，
+  「提示气泡」中的提示为 22 px / 32 px，均使用 PingFang SC Regular。
+- 当前样本 `Missing 0`，`Extra 3656` 均属于库母版子树。Deep props 差异
+  33274 → 33127，字体比较 116 → 7，余 7 行为 PingFang 字体族或字重拼写；
+  几何 133、变换 107、paint 12 仍需按真实画布判断。现有「插件测试 汇总」成对样本
+  的差集保持不变。Node 测试 210/210，两端构建通过。
+- 原始 ZIP 的 620 个实例记录都没有 `mainComponentId`，进入 Figma 时为可编辑的
+  普通容器，连接线的原生 SVG 通道仍可使用。导出端候选是从实际实例引用补齐对应母版
+  和引用字段。接收端现有数据无法恢复 ZIP 缺少的组件关联。
+
+最终构建在桌面分别重导入 MG 和原 ZIP，两次均显示处理 6172 个图层。对照查看
+30 个画板与两个独立标题。ZIP 报告 37 个字体缺失，MG 另有三条连接线以向量
+折线还原。保留局部几何和画笔结构残差及缺失字体，等待用户确认整体效果。
+
+### ZIP 实例与母版引用续作
+
+SendToFigma 从 MasterGo 的实例读取母版。同一导出页或分包内的画布母版直接使用其记录
+ID；范围外的母版按页补齐实际引用的组件子树，使用独立记录 ID，支持选页和分包分别导入。
+母版不可读取时保留实例图层树。新版接收端在导入会话结束后将补入的母版移至「导入的组件母版」
+页。结构或子层图片覆盖无法在 Figma 实例上重放时，保留完整可编辑的图层树。
+
+模拟 MasterGo 导出与 Figma 文件准备验证了同页母版、选中图层导出、分包边界、嵌套依赖、
+缺失母版、结构和图片覆盖回退，以及 ZIP 母版页的保留与回滚。全量 Node 测试 215/215，
+两端构建通过，两组成对样本的对比差集保持不变。
+
+等待用户以同一 MasterGo 快照导出新版 ZIP 后手测。当前 Figma 的 ZIP 复验页来自原始 ZIP。
+优先对照「底部 Tab Bar」里的「组件专用/版本标题」和一组普通组件实例。确认有可导航的
+主组件、页首 2910 × 180、设计页保持 32 个顶层图层，并核对其他卡片与原生图片页。

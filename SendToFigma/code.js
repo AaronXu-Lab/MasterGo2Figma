@@ -2295,10 +2295,14 @@
       streamedBytes: transfer.streamedBytes
     };
   }
-  function appendFallbackLayerRecord(node, page, parentId, index, pageIndex, chunk, transfer) {
+  function appendFallbackLayerRecord(node, page, parentId, index, pageIndex, chunk, transfer, copy) {
     return __async(this, null, function* () {
-      const nodeId = safeRead(() => node.id, `node-fallback-${pageIndex.layerCount + 1}`);
+      const nodeId = ((copy == null ? void 0 : copy.recordPrefix) || "") + safeRead(() => node.id, `node-fallback-${pageIndex.layerCount + 1}`);
       const fallbackJson = createFallbackNodeJson(node);
+      if (copy) {
+        fallbackJson.id = nodeId;
+        fallbackJson.parentID = parentId;
+      }
       const layerRecord = {
         id: nodeId,
         pageId: safeRead(() => page.id, ""),
@@ -2306,7 +2310,8 @@
         index,
         name: safeRead(() => node.name, "Untitled (Fallback)"),
         childIds: [],
-        props: fallbackJson
+        props: fallbackJson,
+        libraryMaster: copy && parentId === null ? true : void 0
       };
       const recordJson = stringifyLayerPayload(layerRecord, node, () => createNodeComplexitySnapshot(node, [], fallbackJson));
       pageIndex.layerCount++;
@@ -2315,12 +2320,13 @@
       markLayerWritten(chunk, nodeId);
     });
   }
-  function collectSingleNodeExport(node, page, pageFolder, parentId, index, pageIndex, chunk, transfer, relation) {
+  function collectSingleNodeExport(node, page, pageFolder, parentId, index, pageIndex, chunk, transfer, relation, dependencies, copy) {
     return __async(this, null, function* () {
       var _a;
-      state.processedNodes++;
+      if (!copy) state.processedNodes++;
       let phase = "start";
-      const nodeId = safeRead(() => node.id, `node-${pageIndex.layerCount + 1}`);
+      const sourceNodeId = safeRead(() => node.id, `node-${pageIndex.layerCount + 1}`);
+      const nodeId = ((copy == null ? void 0 : copy.recordPrefix) || "") + sourceNodeId;
       const nodeName = safeRead(() => node.name, "Untitled");
       const nodeType = safeRead(() => node.type, "");
       const nodeDebug = safeRead(() => !!(node && node.id), false) ? `[HostNode: ${nodeName} (${nodeType}, id=${nodeId})]` : `[JSON-Payload: ${nodeName} (${nodeType}, id=${nodeId})]`;
@@ -2347,9 +2353,9 @@
         childNodes = getSafeExportableChildren(node);
         setNodeDebug("analyse");
         let nodeJson = analyseNodes(node);
-        const connectorSvg = takeConnectorSvg(nodeId);
+        const connectorSvg = takeConnectorSvg(sourceNodeId);
         if (connectorSvg) nodeJson.connectorSvg = connectorSvg;
-        if (Array.isArray(nodeJson.layoutGrids) && nodeJson.layoutGrids.length === 0) {
+        if (!copy && Array.isArray(nodeJson.layoutGrids) && nodeJson.layoutGrids.length === 0) {
           try {
             nodeJson.layoutGrids = yield readResolvedLayoutGrids(node, page, mg.document);
           } catch (error) {
@@ -2375,6 +2381,13 @@
         setNodeDebug("build-record");
         shouldExportChildren = !nodeJson || !nodeJson.omitChildrenOnRestore;
         const childIds = shouldExportChildren ? childNodes.map((child) => safeRead(() => child.id, "")) : [];
+        if (copy && nodeJson) {
+          nodeJson.id = nodeId;
+          nodeJson.parentID = parentId;
+          for (const endpoint of [nodeJson.connectorStart, nodeJson.connectorEnd]) {
+            if (endpoint == null ? void 0 : endpoint.endpointNodeId) endpoint.endpointNodeId = copy.recordPrefix + endpoint.endpointNodeId;
+          }
+        }
         const omittedChildNodeCount = !shouldExportChildren && nodeJson && nodeJson.omittedChildNodeCount ? nodeJson.omittedChildNodeCount : 0;
         let layerRecord = {
           id: nodeId,
@@ -2382,14 +2395,17 @@
           parentId,
           index,
           name: nodeName,
-          childIds,
-          props: nodeJson
+          childIds: copy ? childIds.map((id) => id && copy.recordPrefix + id) : childIds,
+          props: nodeJson,
+          mainComponentId: nodeType === "INSTANCE" ? dependencies.reference(node, copy) : void 0,
+          libraryMaster: copy && parentId === null ? true : void 0
         };
         if ((_a = nodeJson == null ? void 0 : nodeJson.blend) == null ? void 0 : _a.isMask) {
           const maskVisible = safeRead(() => node.isMaskVisible, void 0);
           if (typeof maskVisible === "boolean") layerRecord.maskRendersFill = maskVisible;
         }
         const exportedChildCount = childNodes.length;
+        const dependencyChildren = copy && shouldExportChildren ? childNodes : void 0;
         const getNodeComplexity = () => {
           const snapshot = createNodeComplexitySnapshot(node, void 0, nodeJson);
           snapshot.childCount = exportedChildCount;
@@ -2418,14 +2434,14 @@
         yield appendLayerRecord(recordJson, pageIndex, chunk, transfer);
         markLayerWritten(chunk, nodeId);
         recordAppended = true;
-        if (omittedChildNodeCount) {
+        if (!copy && omittedChildNodeCount) {
           state.processedNodes += omittedChildNodeCount;
         }
         setNodeDebug("progress");
-        yield state.maybeReportExportProgress(state.processedNodes, state.totalNodes, "\u6B63\u5728\u5BFC\u51FA\u56FE\u5C42...");
+        if (!copy) yield state.maybeReportExportProgress(state.processedNodes, state.totalNodes, "\u6B63\u5728\u5BFC\u51FA\u56FE\u5C42...");
         recordJson = null;
         childNodes = null;
-        return { nodeId, shouldExportChildren, childIds };
+        return { nodeId, childIds, dependencyChildren };
       } catch (error) {
         const fatalOom = isOutOfMemoryError(error);
         state.logDiagnostic("error", fatalOom ? `[MasterGo2Figma] Fatal node OOM, stopping export: ${nodeId}` : `[MasterGo2Figma] Node export failed: ${nodeId}`, {
@@ -2441,7 +2457,7 @@
             return null;
           }
           try {
-            yield appendFallbackLayerRecord(node, page, parentId, index, pageIndex, chunk, transfer);
+            yield appendFallbackLayerRecord(node, page, parentId, index, pageIndex, chunk, transfer, copy);
           } catch (fallbackError) {
             state.logDiagnostic("error", "[MasterGo2Figma] Recoverable node fallback failed, skipping node", {
               relation,
@@ -2519,21 +2535,23 @@
       return [];
     }
   }
-  function collectSubtreeIterative(rootNode, page, pageFolder, parentId, rootIndex, pageIndexRecord, chunk, transfer, relation) {
+  function collectSubtreeIterative(rootNode, page, pageFolder, parentId, rootIndex, pageIndexRecord, chunk, transfer, relation, dependencies, copy) {
     return __async(this, null, function* () {
+      var _a;
       const rootNodeId = safeRead(() => rootNode.id, "");
       if (!rootNodeId) return;
       const stack = [{
         nodeId: rootNodeId,
         parentId,
         index: rootIndex,
-        relation
+        relation,
+        dependencyNode: copy ? rootNode : void 0
       }];
       while (stack.length > 0) {
         const item = stack.pop();
         const { nodeId, parentId: currentParentId, index: currentIndex, relation: currentRelation } = item;
         try {
-          const node = mg.getNodeById(nodeId);
+          const node = item.dependencyNode || mg.getNodeById(nodeId);
           if (!node) {
             state.logDiagnostic("warn", `[MasterGo2Figma] DFS node not found by ID: ${nodeId}`, {
               nodeId,
@@ -2550,9 +2568,11 @@
             pageIndexRecord,
             chunk,
             transfer,
-            currentRelation
+            currentRelation,
+            dependencies,
+            copy
           );
-          if (result && result.shouldExportChildren && result.childIds && result.childIds.length > 0) {
+          if (result) {
             for (let i = result.childIds.length - 1; i >= 0; i--) {
               const childId = result.childIds[i];
               if (childId) {
@@ -2560,13 +2580,14 @@
                   nodeId: childId,
                   parentId: result.nodeId,
                   index: i,
-                  relation: "child"
+                  relation: "child",
+                  dependencyNode: (_a = result.dependencyChildren) == null ? void 0 : _a[i]
                 });
               }
             }
           }
         } catch (error) {
-          if (isOutOfMemoryError(error)) throw error;
+          if (copy || isOutOfMemoryError(error)) throw error;
           state.logDiagnostic("error", `[MasterGo2Figma] Iterative DFS node traversal failed: ${nodeId}`, {
             error: describeError(error),
             nodeId,
@@ -2575,6 +2596,45 @@
         }
       }
     });
+  }
+
+  // src/componentDependencies.ts
+  var PageComponentDependencies = class {
+    constructor(pageId, roots) {
+      this.pageId = pageId;
+      this.pending = /* @__PURE__ */ new Map();
+      this.canvasRootIds = new Set(roots.map((root) => safeRead(() => root.id, "")).filter(Boolean));
+    }
+    reference(instance, copy) {
+      try {
+        const master = instance.mainComponent;
+        if (!master || master.removed || master.type !== "COMPONENT" || !master.id) return void 0;
+        for (let node = master; node && node.type !== "DOCUMENT"; node = readParent(node)) {
+          const candidate = node;
+          if (copy && node.id === copy.component.id) return copy.recordPrefix + master.id;
+          if (isGeneratedCarrierName(safeRead(() => candidate.name, ""))) break;
+          if (this.canvasRootIds.has(node.id)) return master.id;
+        }
+        let dependency = this.pending.get(master.id);
+        if (!dependency) {
+          const recordPrefix = `~dependency~/${encodeURIComponent(this.pageId)}/${encodeURIComponent(master.id)}/`;
+          dependency = { component: master, recordPrefix };
+          this.pending.set(master.id, dependency);
+        }
+        return dependency.recordPrefix + master.id;
+      } catch (error) {
+        if (isOutOfMemoryError(error)) throw error;
+        return void 0;
+      }
+    }
+  };
+  function readParent(node) {
+    try {
+      return node.parent;
+    } catch (error) {
+      if (isOutOfMemoryError(error)) throw error;
+      return null;
+    }
   }
 
   // src/transferStream.ts
@@ -2887,7 +2947,7 @@
     }
     if (options.scope === "selected") {
       const nodes = getTopLevelSelectedNodes(mg.document.currentPage.selection);
-      return [{ page: mg.document.currentPage, nodes }];
+      return [{ page: mg.document.currentPage, selectedNodeIds: nodes.map((node) => node.id) }];
     }
     return [{ page: mg.document.currentPage }];
   }
@@ -2905,7 +2965,7 @@
   }
   function ensureTargetNodes(target) {
     if (!target.nodes) {
-      target.nodes = getSafeExportableChildren(target.page);
+      target.nodes = target.selectedNodeIds ? target.selectedNodeIds.map((id) => mg.getNodeById(id)).filter((node) => node !== null) : getSafeExportableChildren(target.page);
     }
     return target.nodes;
   }
@@ -3069,6 +3129,23 @@
       missingImageAssetCount: 0
     };
   }
+  function findSegmentEnd(nodes, start, target) {
+    return __async(this, null, function* () {
+      if (target === Infinity) return nodes.length;
+      let count = 0;
+      let end = start;
+      while (end < nodes.length && count < target) {
+        const stack = [nodes[end++]];
+        while (stack.length > 0 && count < target) {
+          const children = getSafeExportableChildren(stack.pop());
+          count++;
+          for (const child of children) stack.push(child);
+          if (count % EXPORT_SCAN_YIELD_EVERY_NODES === 0) yield yieldToEventLoop();
+        }
+      }
+      return end;
+    });
+  }
   function streamPageRootSegmentToTransfer(pageTarget, pageIndex, pageCount, startRootIndex, targetLayerCount, manifest, transfer, pageNameOverride) {
     return __async(this, null, function* () {
       const pageFolder = createPageFolderName(pageTarget.page, pageIndex);
@@ -3093,13 +3170,34 @@
         writtenNodeIds: {}
       };
       const nodes = ensureTargetNodes(pageTarget);
+      const endRootIndex = yield findSegmentEnd(nodes, startRootIndex, targetLayerCount);
+      const dependencies = new PageComponentDependencies(pageId, nodes.slice(startRootIndex, endRootIndex));
       let rootIndex = startRootIndex;
-      while (rootIndex < nodes.length) {
+      while (rootIndex < endRootIndex) {
         const node = nodes[rootIndex];
         pageIndexRecord.rootNodeIds.push(safeRead(() => node.id, `root-${pageIndex + 1}-${rootIndex + 1}`));
-        yield collectSubtreeIterative(node, pageTarget.page, pageFolder, null, rootIndex, pageIndexRecord, chunk, transfer, "root");
+        yield collectSubtreeIterative(node, pageTarget.page, pageFolder, null, rootIndex, pageIndexRecord, chunk, transfer, "root", dependencies);
         rootIndex++;
-        if (pageIndexRecord.layerCount >= targetLayerCount) break;
+      }
+      for (const [sourceId, dependency] of dependencies.pending) {
+        const id = dependency.recordPrefix + sourceId;
+        const index = startRootIndex + pageIndexRecord.rootNodeIds.length;
+        yield collectSubtreeIterative(
+          dependency.component,
+          pageTarget.page,
+          pageFolder,
+          null,
+          index,
+          pageIndexRecord,
+          chunk,
+          transfer,
+          "root",
+          dependencies,
+          dependency
+        );
+        if (!chunk.writtenNodeIds[id]) throw new Error(`\u65E0\u6CD5\u5BFC\u51FA\u7EC4\u4EF6\u6BCD\u7248\uFF1A${sourceId}`);
+        pageIndexRecord.rootNodeIds.push(id);
+        pageIndexRecord.keepLibraryMasters = true;
       }
       yield flushLayerChunk(pageIndexRecord, chunk, transfer);
       const pageFile = `pages/${pageFolder}/page.json`;
@@ -3124,47 +3222,7 @@
   }
   function streamPageExportToTransfer(pageTarget, pageIndex, pageCount, manifest, transfer, pageNameOverride) {
     return __async(this, null, function* () {
-      const pageFolder = createPageFolderName(pageTarget.page, pageIndex);
-      const pageId = safeRead(() => pageTarget.page.id, `page-${pageIndex + 1}`);
-      const pageName = pageNameOverride || safeRead(() => pageTarget.page.name, "Untitled");
-      const nodes = ensureTargetNodes(pageTarget);
-      const pageIndexRecord = {
-        schema: "mastergo2figma.page.v2",
-        version: 2,
-        id: pageId,
-        name: pageName,
-        folder: pageFolder,
-        rootNodeIds: [],
-        layerChunks: [],
-        layerCount: 0
-      };
-      const chunk = {
-        pageId,
-        pageFolder,
-        chunkIndex: 1,
-        recordJsons: [],
-        bytes: 0,
-        writtenNodeIds: {}
-      };
-      for (let index = 0; index < nodes.length; index++) {
-        const node = nodes[index];
-        pageIndexRecord.rootNodeIds.push(safeRead(() => node.id, `root-${pageIndex + 1}-${index + 1}`));
-        yield collectSubtreeIterative(node, pageTarget.page, pageFolder, null, index, pageIndexRecord, chunk, transfer, "root");
-      }
-      yield flushLayerChunk(pageIndexRecord, chunk, transfer);
-      const pageFile = `pages/${pageFolder}/page.json`;
-      yield streamExportFileToUI(transfer, {
-        path: pageFile,
-        content: JSON.stringify(pageIndexRecord)
-      });
-      manifest.pages.push({
-        id: pageIndexRecord.id,
-        name: pageIndexRecord.name,
-        folder: pageFolder,
-        pageFile,
-        layerCount: pageIndexRecord.layerCount
-      });
-      manifest.stats.layerCount += pageIndexRecord.layerCount;
+      yield streamPageRootSegmentToTransfer(pageTarget, pageIndex, pageCount, 0, Infinity, manifest, transfer, pageNameOverride);
     });
   }
   function streamImageAssetsToTransfer(imageAssetContext, manifest, transfer) {

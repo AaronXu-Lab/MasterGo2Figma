@@ -31,6 +31,7 @@ import {
     STRINGIFY_RECORD_WARN_BYTES,
 } from "./exportConfig";
 import { cloneTransform } from "../../shared/matrixUtils";
+import type { ComponentDependency, PageComponentDependencies } from "./componentDependencies";
 
 export function hasUsableVectorNetwork(vectorNetwork: any): boolean {
     return !!(vectorNetwork &&
@@ -473,10 +474,15 @@ export async function appendFallbackLayerRecord(
     index: number,
     pageIndex: any,
     chunk: any,
-    transfer: any
+    transfer: any,
+    copy?: ComponentDependency
 ) {
-    const nodeId = safeRead(() => node.id, `node-fallback-${pageIndex.layerCount + 1}`);
+    const nodeId = (copy?.recordPrefix || "") + safeRead(() => node.id, `node-fallback-${pageIndex.layerCount + 1}`);
     const fallbackJson = createFallbackNodeJson(node);
+    if (copy) {
+        fallbackJson.id = nodeId;
+        fallbackJson.parentID = parentId;
+    }
     const layerRecord = {
         id: nodeId,
         pageId: safeRead(() => page.id, ""),
@@ -484,7 +490,8 @@ export async function appendFallbackLayerRecord(
         index,
         name: safeRead(() => node.name, "Untitled (Fallback)"),
         childIds: [] as string[],
-        props: fallbackJson
+        props: fallbackJson,
+        libraryMaster: copy && parentId === null ? true : undefined
     };
     const recordJson = stringifyLayerPayload(layerRecord, node, () => createNodeComplexitySnapshot(node, [], fallbackJson));
     pageIndex.layerCount++;
@@ -502,11 +509,14 @@ export async function collectSingleNodeExport(
     pageIndex: any, // ExportPageIndex
     chunk: any, // LayerChunkAccumulator
     transfer: any, // ExportTransferState
-    relation: "root" | "child"
-): Promise<{ nodeId: string; shouldExportChildren: boolean; childIds: string[] } | null> {
-    state.processedNodes++;
+    relation: "root" | "child",
+    dependencies: PageComponentDependencies,
+    copy?: ComponentDependency
+): Promise<{ nodeId: string; childIds: string[]; dependencyChildren?: SceneNode[] } | null> {
+    if (!copy) state.processedNodes++;
     let phase = "start";
-    const nodeId = safeRead(() => node.id, `node-${pageIndex.layerCount + 1}`);
+    const sourceNodeId = safeRead(() => node.id, `node-${pageIndex.layerCount + 1}`);
+    const nodeId = (copy?.recordPrefix || "") + sourceNodeId;
     const nodeName = safeRead(() => node.name, "Untitled");
     const nodeType = safeRead(() => node.type, "");
     // Build the debug label from values already read above instead of calling
@@ -542,9 +552,9 @@ export async function collectSingleNodeExport(
 
         setNodeDebug("analyse");
         let nodeJson: any = analyseNodes(node);
-        const connectorSvg = takeConnectorSvg(nodeId);
+        const connectorSvg = takeConnectorSvg(sourceNodeId);
         if (connectorSvg) nodeJson.connectorSvg = connectorSvg;
-        if (Array.isArray(nodeJson.layoutGrids) && nodeJson.layoutGrids.length === 0) {
+        if (!copy && Array.isArray(nodeJson.layoutGrids) && nodeJson.layoutGrids.length === 0) {
             try {
                 nodeJson.layoutGrids = await readResolvedLayoutGrids(node, page, mg.document);
             } catch (error) {
@@ -576,6 +586,13 @@ export async function collectSingleNodeExport(
         setNodeDebug("build-record");
         shouldExportChildren = !nodeJson || !nodeJson.omitChildrenOnRestore;
         const childIds = shouldExportChildren ? childNodes.map(child => safeRead(() => child.id, "")) : [];
+        if (copy && nodeJson) {
+            nodeJson.id = nodeId;
+            nodeJson.parentID = parentId;
+            for (const endpoint of [nodeJson.connectorStart, nodeJson.connectorEnd]) {
+                if (endpoint?.endpointNodeId) endpoint.endpointNodeId = copy.recordPrefix + endpoint.endpointNodeId;
+            }
+        }
         const omittedChildNodeCount = !shouldExportChildren && nodeJson && nodeJson.omittedChildNodeCount
             ? nodeJson.omittedChildNodeCount
             : 0;
@@ -586,8 +603,10 @@ export async function collectSingleNodeExport(
             parentId,
             index,
             name: nodeName,
-            childIds,
-            props: nodeJson
+            childIds: copy ? childIds.map(id => id && copy.recordPrefix + id) : childIds,
+            props: nodeJson,
+            mainComponentId: nodeType === "INSTANCE" ? dependencies.reference(node as InstanceNode, copy) : undefined,
+            libraryMaster: copy && parentId === null ? true : undefined
         };
 
         if (nodeJson?.blend?.isMask) {
@@ -599,6 +618,7 @@ export async function collectSingleNodeExport(
         // alive), then snapshot complexity lazily: the snapshot costs ~10
         // bridge reads and is only needed on the warn/error paths below.
         const exportedChildCount = childNodes.length;
+        const dependencyChildren = copy && shouldExportChildren ? childNodes : undefined;
         const getNodeComplexity = () => {
             const snapshot = createNodeComplexitySnapshot(node, undefined, nodeJson);
             snapshot.childCount = exportedChildCount;
@@ -630,18 +650,18 @@ export async function collectSingleNodeExport(
         markLayerWritten(chunk, nodeId);
         recordAppended = true;
 
-        if (omittedChildNodeCount) {
+        if (!copy && omittedChildNodeCount) {
             state.processedNodes += omittedChildNodeCount;
         }
 
         setNodeDebug("progress");
-        await state.maybeReportExportProgress(state.processedNodes, state.totalNodes, "正在导出图层...");
+        if (!copy) await state.maybeReportExportProgress(state.processedNodes, state.totalNodes, "正在导出图层...");
 
         // Clean up references immediately to allow GC
         recordJson = null;
         childNodes = null as any;
 
-        return { nodeId, shouldExportChildren, childIds };
+        return { nodeId, childIds, dependencyChildren };
     } catch (error) {
         const fatalOom = isOutOfMemoryError(error);
         state.logDiagnostic("error", fatalOom ? `[MasterGo2Figma] Fatal node OOM, stopping export: ${nodeId}` : `[MasterGo2Figma] Node export failed: ${nodeId}`, {
@@ -659,7 +679,7 @@ export async function collectSingleNodeExport(
                 return null;
             }
             try {
-                await appendFallbackLayerRecord(node, page, parentId, index, pageIndex, chunk, transfer);
+                await appendFallbackLayerRecord(node, page, parentId, index, pageIndex, chunk, transfer, copy);
             } catch (fallbackError) {
                 state.logDiagnostic("error", "[MasterGo2Figma] Recoverable node fallback failed, skipping node", {
                     relation,

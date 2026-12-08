@@ -94,6 +94,7 @@
       if (pi) hasher.write(",");
       hasher.write('{"id":');
       hasher.value(page.manifest.id);
+      if (page.index.keepLibraryMasters === true) hasher.write(',"keepLibraryMasters":true');
       hasher.write(',"name":');
       hasher.value(page.manifest.name || "");
       hasher.write(',"records":[');
