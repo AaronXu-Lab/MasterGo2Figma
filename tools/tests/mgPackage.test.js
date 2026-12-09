@@ -2,6 +2,32 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { __test } = require("../../ReceiveFromMasterGo/src/ui/mgPackage.js");
 
+test("auxiliary registries with optional fields do not become canvas slices", () => {
+  const header = Buffer.from("\x019:1\x00\x029:2\x00\x03a0\x00");
+  const body = Buffer.from("\x05\x02\x07\x01\x089:3\x00\x09\x03\x0b\x02\x02\x03\x01\x00\x0d\x01\x13\x00\x00");
+  const laterBytes = Buffer.from("\x00\x1c\x0a\x00");
+  const { nodes } = __test.decodeNativeNodes(Buffer.concat([header, body, laterBytes]));
+  assert.equal(nodes["9:1"], undefined);
+
+  const realSlice = Buffer.from("\x04Slice\x00\x07\x01\x08\x01\x1bM\x00\x1c\x0a\x00");
+  assert.equal(__test.decodeNativeNodes(Buffer.concat([header, realSlice])).nodes["9:1"].type, "SLICE");
+});
+
+test("long component descriptions preserve following padding and alignment", () => {
+  const bytes = Buffer.concat([
+    Buffer.from([0x05, 1, 0x07, 1]),
+    Buffer.from("Component description. ".repeat(80)),
+    Buffer.from("0000080209820000000a0183000040028300000003830000400483000000000d020e0200", "hex")
+  ]);
+  const meta = __test.parseContainerMeta(bytes, 0);
+  assert.equal(meta.subtype, "COMPONENT");
+  assert.equal(meta.layoutMode, "VERTICAL");
+  assert.deepEqual(meta.paddings, { top: 20, right: 16, bottom: 20, left: 16 });
+  assert.equal(meta.primaryAlign, "CENTER");
+  assert.equal(meta.counterAlign, "CENTER");
+  assert.equal(meta.endOffset, bytes.length);
+});
+
 test("instance visibility precedence preserves explicit scalar values", () => {
   assert.equal(__test.resolveInstanceVisibility(0, 0x04, 1, true), 0);
   assert.equal(__test.resolveInstanceVisibility(1, 0x00, 0, true), 1);
@@ -758,11 +784,13 @@ test('missing font-file hash still identifies computed AUTO line height', () => 
   assert.deepEqual(__test.lineHeightFromStyleEntry(entry, 1, entry.hasFontFileHashField), {unit:'AUTO'});
 });
 
-test('minimum width trailer survives decoding and slim instance transport', () => {
-  const bytes = Buffer.from([0x1d,1,0x32,0x85,0,0,0x28,0]);
+test('minimum dimensions survive trailer decoding and slim instance transport', () => {
+  const bytes = Buffer.from([0x1d, 1, 0x32, 0x85, 0, 0, 0x28, 0x34, 0x86, 0, 0, 0x40, 0]);
   const trailer = __test.parseTrailer(bytes, bytes.toString('latin1'), 0, bytes.length, 0);
   assert.equal(trailer.minWidth, 74);
-  assert.equal(__test.slimInstanceDescendantProps({layout:{minWidth:74}}).layout.minWidth, 74);
+  assert.equal(trailer.minHeight, 160);
+  const layout = { minWidth: 74, minHeight: 160 };
+  assert.deepEqual(__test.slimInstanceDescendantProps({ layout }).layout, layout);
 });
 
 test('image adjustments decode all eight sequential filter slots', () => {

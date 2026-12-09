@@ -1574,11 +1574,13 @@
             }
             continue;
           }
-          // 32 <zero-compressed float> (0920: 29 records, e.g. 32 86 00 00 cc).
-          if (t === 0x32) {
+          // 32 = minimum width (0920 buttons), 34 = minimum height
+          // (1209 upload master), both zero-compressed floats.
+          if (t === 0x32 || t === 0x34) {
             const r = mgReadZeroFloat(bytes, p + 1);
-            if (!isFinite(r.value)) return null;
-            fields.minWidth = r.value;
+            if (!isFinite(r.value) || r.next > end) return null;
+            if (t === 0x32) fields.minWidth = r.value;
+            else fields.minHeight = r.value;
             p = r.next;
             continue;
           }
@@ -1887,7 +1889,10 @@
         p++;
         const pads = {};
         let padCount = 0;
-        while (p < off + 256) {
+        // Metadata can contain long descriptions before layout. Bound this
+        // object from its own start: up to 8 tag/float pairs and a terminator.
+        const paddingEnd = Math.min(bytes.length, p + 8 * 5 + 1);
+        while (p < paddingEnd) {
           const st = bytes[p];
           if (st === 0x00) { p++; break; }
           if (st < 0x01 || st > 0x08) break;
@@ -2366,7 +2371,7 @@
 
     // Non-canvas registry-residue records (0711-2 fixture, ids allocated at the
     // top of the file's id space): the body right after `03 <sortCode> 00` is
-    //   07 <b> 08 <node-id> 00 0b { 01 <varint 300> 02 … } 0d { 01 13 } 00
+    //   [05 02] 07 <b> 08 <node-id> 00 [09 03] 0b { … } 0d { 01 13 } 00
     // i.e. tag 08 carries an ID STRING where a node record stores the one-byte
     // constrainProportions flag, and the record has no name (04), no owner
     // (1b), no type object (1c) and no trailer (1d 01). Exactly one sits at
@@ -2379,11 +2384,16 @@
     // the font-table region and decoded as LINE).
     const MG_RESIDUE_REF_RE = /^[0-9A-Za-z]+:[0-9A-Za-z]+(?:\/[0-9A-Za-z]+:[0-9A-Za-z]+)*$/;
     function mgIsRegistryResidueRecord(bytes, str, fb, end) {
-      if (bytes[fb] !== 0x07 || (bytes[fb + 1] !== 0x00 && bytes[fb + 1] !== 0x01)) return false;
-      if (bytes[fb + 2] !== 0x08) return false;
-      const refEnd = str.indexOf("\x00", fb + 3);
-      if (refEnd < 0 || refEnd >= end || bytes[refEnd + 1] !== 0x0b) return false;
-      return MG_RESIDUE_REF_RE.test(str.slice(fb + 3, refEnd));
+      let p = fb;
+      if (bytes[p] === 0x05 && bytes[p + 1] === 0x02) p += 2;
+      if (bytes[p] !== 0x07 || (bytes[p + 1] !== 0x00 && bytes[p + 1] !== 0x01) ||
+          bytes[p + 2] !== 0x08) return false;
+      const refStart = p + 3;
+      const refEnd = str.indexOf("\x00", refStart);
+      if (refEnd < 0 || refEnd >= end || !MG_RESIDUE_REF_RE.test(str.slice(refStart, refEnd))) return false;
+      p = refEnd + 1;
+      if (bytes[p] === 0x09 && bytes[p + 1] === 0x03) p += 2;
+      return p < end && bytes[p] === 0x0b;
     }
 
     function mgDecodeNativeNodes(bytes) {
@@ -3246,6 +3256,8 @@
       if (maskType) props.blend.maskType = maskType;
       const minWidth = trailer.minWidth !== undefined ? trailer.minWidth : inheritedTrailer.minWidth;
       if (typeof minWidth === "number" && minWidth >= 0) props.layout.minWidth = minWidth * scale;
+      const minHeight = trailer.minHeight !== undefined ? trailer.minHeight : inheritedTrailer.minHeight;
+      if (typeof minHeight === "number" && minHeight >= 0) props.layout.minHeight = minHeight * scale;
       // Trailer `2e 01` = the node ignores its auto-layout parent (own-record
       // first; sparse nested instance records inherit the template slot).
       const absolute = trailer.absolute !== undefined ? trailer.absolute

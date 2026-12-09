@@ -681,6 +681,12 @@ null-terminated. Native node record, top-level fields in order:
 - `1c` <typeByte> + nested object: 1=VECTOR, 2=LINE, 3=RECTANGLE, 4=ELLIPSE, 5=POLYGON, 6=STAR,
   7=container, 8=TEXT, 10=SLICE.
 
+Component metadata in container field `07` can contain a NUL-terminated
+description long enough to move the later layout tags past the first 256
+bytes of the container. In the 1209 upload master, the description alone
+is 1084 bytes. Bound the padding object `0a` from its own start (at most
+eight tagged floats and a terminator) so `0d`/`0e` remain reachable.
+
 ## Registry-residue records — non-canvas, dropped before assembly ✓ (2026-07-11)
 A `.mg` can carry auxiliary registry records that reuse the node-record header
 (`01 <id> 00 02 <parentId> 00 03 <sortCode> 00`) but are NOT canvas nodes. Body
@@ -690,9 +696,14 @@ grammar, byte-identical across all 131 records in the 0711-2 fixture:
 ```
 - The discriminator (`mgIsRegistryResidueRecord`) is structural: tag `08`
   carries an ID STRING where a node record stores the one-byte
-  constrainProportions flag (legal values 0/1 only) — impossible in the node
-  scalar grammar. Match = body starts `07 00|01 08` + id-shaped cstring + `00
-  0b`.
+  constrainProportions flag (legal values 0/1 only), which makes the ID
+  string incompatible with the node scalar grammar. Match = body starts
+  `[05 02] 07 00|01 08` + id-shaped cstring + `[09 03] 0b`.
+- The 1209 component sample adds `05 02` before the flag and `09 03` after
+  the reference terminator. Its single auxiliary record under a tertiary
+  button master was decoded from later bytes as a slice and copied into 12
+  Popconfirm variants. Accept both observed fields while retaining the
+  structural ID-string check before the type scan.
 - No name (`04`), no owner (`1b`), no `1c` type object, no `1d 01` trailer.
 - Ids sit at the top of the file's id space (2:29891–2:30094 vs design nodes
   ≈2:07xxx–2:25xxx); sortCode always `a0`; exactly one per parent (131 records
@@ -1542,6 +1553,11 @@ strokeWeight 26 条（其中仅 2 条有可见描边）、实例名跟随组件�
   omitted size limits; its 215 missing `layout.minWidth` properties are expected
   structural differences. New exports include min/max width/height, and the
   importer applies these limits during deferred layout and instance overrides.
+- Trailer `34 <zero-compressed float>` is `minHeight`. In 1209, the centered
+  upload master stores `34 86 00 00 40` (160). Both instances omit it locally
+  and report a 160 px minimum in the MasterGo API. The natural Figma hug
+  height is 142 px without that constraint. Inherit, scale, and transport
+  the height limit as for `minWidth`.
 
 ### 0920 variable mode resolution
 
